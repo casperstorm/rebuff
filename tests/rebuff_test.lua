@@ -2,7 +2,8 @@
 -- is found due and on whom, what the cast button is told, when the hotkey is
 -- held and given back, and the options window. It cannot cover what only the
 -- game does: the cast itself, the key press reaching the button, the game
--- hiding the button in combat, and how things look.
+-- hiding the button in combat, what the game says when a cast fails, and how
+-- things look.
 --
 -- From the repository root:  tests/run.sh   (Lua 5.1)
 --
@@ -158,15 +159,22 @@ function UnitClass(unit) local class = units[unit].class or "ROGUE"; return clas
 CLASS_ICON_TCOORDS = { PALADIN = { 0, 0.25, 0.25, 0.5 } }
 function UnitIsPlayer(unit) return not units[unit].npc end
 function UnitIsUnit(a, b) return units[a] ~= nil and units[a] == units[b] end
+function UnitGUID(unit) return units[unit] and (units[unit].guid or "guid-" .. units[unit].name) end
+-- What the game says when a cast fails
+SPELL_FAILED_AURA_BOUNCED, ERR_SPELL_COOLDOWN, ERR_OUT_OF_MANA = "A more powerful spell is already active", "Spell is not ready yet.", "Not enough mana"
+SPELL_FAILED_LINE_OF_SIGHT = "Target not in line of sight"
+-- Kinds of error. The text of the second is one Rebuff has no name for.
+LE_GAME_ERR_SPELL_COOLDOWN, LE_GAME_ERR_SPELL_OUT_OF_RANGE = 50, 61
 function IsInRaid() return raid end
 function GetRaidRosterInfo(index) local u = units["raid" .. index]; return u and u.name, 0, u and u.group end
--- A unit's buffs: name -> { duration, expirationTime }
+-- A unit's buffs: name -> { duration, expirationTime, strength, cast by }
 local SECRET = {}
 function issecretvalue(v) return v == SECRET end
 local function auraList(unit)
   local list = {}
   for name, timing in pairs(units[unit].buffs or {}) do
-    list[#list + 1] = { name = units[unit].secret and SECRET or name, spellId = 1, duration = timing[1], expirationTime = timing[2] }
+    list[#list + 1] = { name = units[unit].secret and SECRET or name, spellId = 1, duration = timing[1], expirationTime = timing[2],
+      points = timing[3] and { timing[3] } or nil, sourceUnit = timing[4] }
   end
   return list
 end
@@ -198,12 +206,18 @@ assert(loadfile("Window.lua"))("Rebuff", NS)
 local events = frames[first]
 local function fire(event, ...) events._scripts.OnEvent(events, event, ...) end
 local function tick(seconds) now = now + (seconds or 1); events._scripts.OnUpdate(events, seconds or 1) end
-local function give(unit, name, duration, left) units[unit].buffs = units[unit].buffs or {}; units[unit].buffs[name] = { duration, duration > 0 and now + left or 0 } end
+local function give(unit, name, duration, left, strength, by)
+  units[unit].buffs = units[unit].buffs or {}; units[unit].buffs[name] = { duration, duration > 0 and now + left or 0, strength, by }
+end
 local function take(unit, name) units[unit].buffs[name] = nil end
 local function drop(id, position) cursor = { "spell", 3, "spell", id }; return NS.AddFromCursor(position) end
 
 fire("PLAYER_LOGIN")
 local db, button = RebuffDB, RebuffButton
+-- A press of the hotkey, as its two clicks; the game saying a spell was cast; the game refusing one
+local function press() local pre = button._scripts.PreClick; pre(button, "LeftButton", true); pre(button, "LeftButton", false) end
+local function cast(id) fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-1", id) end
+local function refuse(text) fire("UI_ERROR_MESSAGE", 7, text) end
 assert(db.key == "MOUSEWHEELDOWN" and db.warn == 60 and db.sound == true and db.size == 40 and #db.buffs == 0)
 assert(said("type /rebuff") and button and not button._shown and next(keys) == nil, "starts hidden, key not held")
 assert(button._attr.useOnKeyDown == true and button._attr.checkselfcast == false and button._attr["_onstate-safety"]:find("ClearBindings"))
@@ -275,16 +289,95 @@ give("party3", "Power Word: Fortitude", 1800, 1700); units.party4.secret = true;
 assert(not button._shown and next(keys) == nil and NS.Status(fort) == "Up")
 units.party4.secret = nil
 
--- A press moves on to the next one due, and comes back
+-- A press alone moves nothing on: what comes of the cast does
 take("party3", "Power Word: Fortitude"); tick()
 assert(button._attr.unit == "party3")
 local post = button._scripts.PostClick
-post(button, "LeftButton", true); post(button, "LeftButton", false); tick(0.2)
-assert(button._attr.unit == "party4", "the one just pressed waits behind the other")
-tick(0.5); post(button, "LeftButton", true); post(button, "LeftButton", false); tick(0.2)
-assert(button._attr.unit == "party3", "both pressed: the one pressed longest ago")
-give("party3", "Power Word: Fortitude", 1800, 1800); tick(); assert(button._attr.unit == "party4")
-give("party4", "Power Word: Fortitude", 1800, 1800); tick(); assert(not button._shown)
+press(); tick(0.2); assert(button._attr.unit == "party3", "pressed, and no word yet: it stays")
+-- The cast went out: it waits behind the other until its buff shows
+cast(1243); tick(0.2); assert(button._attr.unit == "party4", "cast: on to the next")
+tick(0.5); press(); cast(1243); tick(0.2)
+assert(button._attr.unit == "party3", "both cast: the one cast longest ago")
+printed = {}; SlashCmdList.REBUFF("status"); assert(said("last press: Power Word: Fortitude on Di: cast"))
+tick(6); assert(button._attr.unit == "party3")
+-- Some other spell of yours going out, or one of someone else, says nothing about the press
+press(); cast(588); fire("UNIT_SPELLCAST_SUCCEEDED", "party1", "Cast-3-2", 1243); fire("UNIT_SPELLCAST_SUCCEEDED", SECRET, "Cast-3-3", 1243)
+tick(0.2); assert(button._attr.unit == "party3")
+-- A spell with a cast time: the press is answered when the cast begins
+fire("UNIT_SPELLCAST_START", "player", "Cast-3-4", 1243); tick(0.2); assert(button._attr.unit == "party3", "being cast: it stays")
+tick(2); press(); tick(2); press(); tick(2); assert(button._attr.unit == "party3", "two to no end: the cast that began is not a third")
+press(); cast(1243); tick(6); assert(button._attr.unit == "party3")
+-- It failed for a reason of your own: it stays, however often it is pressed
+for _ = 1, 5 do
+  tick(0.5); press(); refuse(ERR_SPELL_COOLDOWN); tick(2); assert(button._attr.unit == "party3", "not ready: pressed again, not passed over")
+end
+press(); refuse(ERR_OUT_OF_MANA); tick(2); assert(button._attr.unit == "party3")
+printed = {}; SlashCmdList.REBUFF("status"); assert(said('last press: Power Word: Fortitude on Cy: "Not enough mana", it stays'))
+assert(said('errors known on this client: 3 of your own, 2 about whom it is for; "a more powerful spell" is known'))
+-- The kind of error is gone by too, where the text is not one known
+press(); fire("UI_ERROR_MESSAGE", 50, "Nicht bereit"); tick(2); press(); fire("UI_ERROR_MESSAGE", 50, "Nicht bereit"); tick(2)
+press(); fire("UI_ERROR_MESSAGE", 50, "Nicht bereit"); tick(2); assert(button._attr.unit == "party3", "of your own by its kind: it stays")
+press(); fire("UI_ERROR_MESSAGE", 61, "Zu weit weg"); tick(0.2); assert(button._attr.unit == "party4", "about them by its kind: on to the next")
+tick(6); assert(button._attr.unit == "party3")
+press(); fire("UI_ERROR_MESSAGE", SECRET, "Etwas"); tick(2); press(); cast(1243); tick(6)
+-- It failed because of whom it is for: it steps aside so the rest are not held up, and comes back
+press(); refuse(SPELL_FAILED_LINE_OF_SIGHT); tick(0.2); assert(button._attr.unit == "party4", "out of sight: on to the next")
+tick(6); assert(button._attr.unit == "party3")
+-- An error that came too late is not about the press
+press(); tick(2); refuse(SPELL_FAILED_LINE_OF_SIGHT); tick(0.2); assert(button._attr.unit == "party3")
+tick(6); press(); cast(1243); tick(6); assert(button._attr.unit == "party3", "a cast clears the count of presses to no end")
+-- The game says nothing that is known: three such presses in a row and it steps aside
+press(); refuse("Something new"); refuse(SECRET); tick(2); assert(button._attr.unit == "party3")
+press(); refuse(ERR_SPELL_COOLDOWN); tick(2); assert(button._attr.unit == "party3", "a failure of your own is not counted")
+press(); tick(0.5); press(); tick(0.2); assert(button._attr.unit == "party3", "two to no end")
+tick(2); assert(button._attr.unit == "party4", "three to no end: the rest are not held up for it")
+printed = {}; SlashCmdList.REBUFF("status"); assert(said("pressed 3 times to no end"))
+tick(6); assert(button._attr.unit == "party3")
+
+-- The game calls it outdone: held back until what outdid it is gone
+give("party4", "Power Word: Fortitude", 1800, 1800); give("party3", "Power Word: Fortitude", 1800, 20); tick()
+assert(button._attr.unit == "party3" and button.action.state == "expiring")
+press(); refuse(SPELL_FAILED_AURA_BOUNCED); tick(0.2)
+assert(not button._shown and next(keys) == nil and NS.Status(fort) == "A stronger one is up", "a more powerful spell is on them: not offered")
+printed = {}; SlashCmdList.REBUFF("status")
+assert(said("held back: Power Word: Fortitude on Cy, the game refused it") and said("it is held back"))
+tick(8); assert(not button._shown, "not back after a moment, like one that stepped aside")
+take("party3", "Power Word: Fortitude"); tick(); assert(button._attr.unit == "party3", "gone: now it is missing, and offered")
+-- Renewed by someone in between: what was refused then says nothing about the next time it runs out
+give("party3", "Power Word: Fortitude", 1800, 20); tick(); press(); refuse(SPELL_FAILED_AURA_BOUNCED); tick(0.2); assert(not button._shown)
+give("party3", "Power Word: Fortitude", 1800, 1800); tick(); assert(not button._shown and NS.Status(fort) == "Up")
+give("party3", "Power Word: Fortitude", 1800, 20); tick(); assert(button._attr.unit == "party3")
+-- What was refused is believed no longer than that buff had left
+give("party3", "Power Word: Fortitude", 1800, 20); tick(); press(); refuse(SPELL_FAILED_AURA_BOUNCED); tick(0.2); assert(not button._shown)
+give("party3", "Power Word: Fortitude", 1800, 50); tick(25); assert(button._attr.unit == "party3", "another one, also about to run out")
+-- Refused with nothing of its name on them: held back for a while
+take("party3", "Power Word: Fortitude"); tick(); press(); refuse(SPELL_FAILED_AURA_BOUNCED); tick(0.2); assert(not button._shown)
+tick(100); assert(not button._shown); tick(30); assert(button._attr.unit == "party3")
+-- Someone whose GUID cannot be told: it steps aside instead
+units.party3.guid = SECRET; take("party4", "Power Word: Fortitude"); tick(); assert(button._attr.unit == "party3")
+press(); refuse(SPELL_FAILED_AURA_BOUNCED); tick(0.2); assert(button._attr.unit == "party4")
+give("party4", "Power Word: Fortitude", 1800, 1800); tick(); assert(button._attr.unit == "party3", "not held back: there is no telling whom")
+tick(6); units.party3.guid = nil
+
+-- Stronger than your own and about to run out: not offered at all, the game would refuse it
+give("player", "Power Word: Fortitude", 1800, 1700, 54, "player"); give("party3", "Power Word: Fortitude", 1800, 20, 70, "party2"); tick()
+assert(not button._shown and next(keys) == nil and NS.Status(fort) == "A stronger one is up")
+printed = {}; SlashCmdList.REBUFF("status")
+assert(said("yours gives 54") and said("held back: Power Word: Fortitude on Cy, a stronger one is up: 70 against your 54"))
+give("party3", "Power Word: Fortitude", 1800, 20, 54, "party2"); tick(); assert(button._attr.unit == "party3", "one as strong as yours can be renewed")
+give("party3", "Power Word: Fortitude", 1800, 20, 30, "player"); tick(); assert(button._attr.unit == "party3", "a weaker one is renewed")
+-- A lower rank of yours seen somewhere does not make yours any weaker
+give("party1", "Power Word: Fortitude", 1800, 1700, 30, "player"); give("party3", "Power Word: Fortitude", 1800, 20, 54, "party2"); tick()
+assert(button._attr.unit == "party3"); give("party1", "Power Word: Fortitude", 1800, 1700)
+give("party3", "Prayer of Fortitude", 3600, 20, 70, "party2"); take("party3", "Power Word: Fortitude"); tick(); assert(not button._shown, "the group version outdoes it as well")
+take("party3", "Prayer of Fortitude"); give("party3", "Power Word: Fortitude", 1800, 20, nil, "party2"); tick(); assert(button._attr.unit == "party3", "strength not told: offered")
+give("party3", "Power Word: Fortitude", 1800, 20, SECRET, "party2"); tick(); assert(button._attr.unit == "party3")
+give("party3", "Power Word: Fortitude", 1800, 1000, 70, "party2"); tick(); assert(not button._shown and NS.Status(fort) == "Up", "with time left it is simply up")
+take("party3", "Power Word: Fortitude"); tick(); assert(button._attr.unit == "party3", "gone: missing, and offered")
+-- What your own gives is learned from your casts, and forgotten when your talents change
+give("party3", "Power Word: Fortitude", 1800, 20, 70, "party2"); give("player", "Power Word: Fortitude", 1800, 1700); tick(); assert(not button._shown)
+fire("CHARACTER_POINTS_CHANGED"); tick(0.2); assert(button._attr.unit == "party3", "not known what yours gives: offered")
+give("party3", "Power Word: Fortitude", 1800, 1800); tick(); assert(not button._shown)
 -- List order decides between buffs
 take("player", "Inner Fire"); take("party1", "Power Word: Fortitude"); tick(6)
 assert(button._attr.spell == "Inner Fire" and button._attr.unit == "player")
@@ -345,8 +438,15 @@ fire("PLAYER_TARGET_CHANGED"); tick(0.2); assert(db.target == false and button._
 SlashCmdList.REBUFF("target on")
 assert(db.target == true and button._attr.unit == "target" and button._attr.spell == "Power Word: Fortitude" and button.who._text == "Zed", "the target goes first")
 printed = {}; SlashCmdList.REBUFF("status"); assert(said("target Zed: due Power Word: Fortitude"))
-post(button, "LeftButton", true); post(button, "LeftButton", false); tick(0.4); assert(button._attr.unit == "party1", "pressed: on to the next")
+press(); tick(0.4); assert(button._attr.unit == "target", "pressed alone: it stays")
+cast(1243); tick(0.4); assert(button._attr.unit == "party1", "cast: on to the next")
 fire("PLAYER_TARGET_CHANGED"); tick(0.2); assert(button._attr.unit == "target", "a new target starts afresh")
+-- A press not yet answered is forgotten with the target it was for
+press(); fire("PLAYER_TARGET_CHANGED"); refuse(SPELL_FAILED_LINE_OF_SIGHT); tick(0.2); assert(button._attr.unit == "target")
+-- Outdone goes with the player, not with being the target
+tick(0.5); press(); refuse(SPELL_FAILED_AURA_BOUNCED); tick(0.2); assert(button._attr.unit == "party1")
+fire("PLAYER_TARGET_CHANGED"); tick(0.2); assert(button._attr.unit == "party1", "the same player targeted again is as outdone as before")
+units.target = { name = "Zed", class = "ROGUE", guid = "someone else" }; fire("PLAYER_TARGET_CHANGED"); tick(0.2); assert(button._attr.unit == "target")
 range.target = false; tick(); assert(button._attr.unit == "party1", "a target out of range does not hold up the party")
 give("party1", "Power Word: Fortitude", 1800, 1800); tick(); assert(button.action.unit == "target" and button.action.far and next(keys) == nil)
 take("party1", "Power Word: Fortitude"); range.target = true

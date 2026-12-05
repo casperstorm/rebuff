@@ -28,10 +28,20 @@ local TICK = 1;
 -- Seconds an event waits before the look it causes, so that a burst of them
 -- costs one
 local SETTLE = 0.1;
--- Seconds a cast that was just pressed waits behind the others that are due.
--- Without it one cast that keeps failing would be offered forever.
+-- Seconds a cast that has just gone out waits behind the others that are due:
+-- its buff takes a moment to show. One the game refused because of whom it is
+-- for waits as long, or it would hold everyone else up.
 local RETRY = 5;
 local PRESS_GAP = 0.3;
+-- Seconds after a press in which what the game says is taken to be about it
+local OUTCOME = 1.5;
+-- Presses of one cast in a row that the game answered with nothing, or with
+-- nothing known here, before it steps aside like one refused
+local STUBBORN = 3;
+-- Seconds a buff is held back from someone the game refused it on while they
+-- had nothing of its name: what outdid it is then not known, only that
+-- something did
+local OUTDONE_HOLD = 120;
 local SOUND_GAP = 10;
 -- The most buffs asked for on one unit
 local AURA_LIMIT = 255;
@@ -51,6 +61,30 @@ local PAIRS = {
 	{ 19740, 25782 }, -- Blessing of Might
 	{ 19742, 25894 }, -- Blessing of Wisdom
 };
+
+-- What the game says when a cast fails, by the names of the globals that hold
+-- the text in the client's language, and by the names of the kinds of error
+-- (LE_GAME_ERR_...). A name this client lacks is passed over; how many it has
+-- shows in /rebuff status. The first lists are about you: the cast stays
+-- where it is, to be pressed again. The second are about whom it is for: the
+-- cast steps aside for a moment. Anything else is not understood (see
+-- STUBBORN).
+local OWN_ERRORS = {
+	"ERR_SPELL_COOLDOWN", "ERR_ABILITY_COOLDOWN", "SPELL_FAILED_NOT_READY", "SPELL_FAILED_SPELL_IN_PROGRESS",
+	"ERR_SPELL_FAILED_ANOTHER_IN_PROGRESS", "ERR_OUT_OF_MANA", "SPELL_FAILED_NO_POWER", "SPELL_FAILED_MOVING",
+	"SPELL_FAILED_NOT_STANDING", "SPELL_FAILED_SILENCED", "SPELL_FAILED_STUNNED", "SPELL_FAILED_PACIFIED",
+	"SPELL_FAILED_CONFUSED", "SPELL_FAILED_FLEEING", "SPELL_FAILED_NOT_SHAPESHIFT", "SPELL_FAILED_INTERRUPTED",
+	"SPELL_FAILED_NOT_MOUNTED",
+};
+local OWN_KINDS = { "SPELL_COOLDOWN", "ABILITY_COOLDOWN", "SPELL_FAILED_ANOTHER_IN_PROGRESS", "OUT_OF_MANA" };
+local UNIT_ERRORS = {
+	"SPELL_FAILED_LINE_OF_SIGHT", "SPELL_FAILED_OUT_OF_RANGE", "ERR_OUT_OF_RANGE", "ERR_SPELL_OUT_OF_RANGE",
+	"SPELL_FAILED_LOWLEVEL", "SPELL_FAILED_HIGHLEVEL", "SPELL_FAILED_BAD_TARGETS", "SPELL_FAILED_TARGETS_DEAD",
+	"SPELL_FAILED_TARGET_AURASTATE", "SPELL_FAILED_IMMUNE", "SPELL_FAILED_NOT_HERE",
+};
+local UNIT_KINDS = { "OUT_OF_RANGE", "SPELL_OUT_OF_RANGE" };
+-- "A more powerful spell is already active"
+local OUTDONE_ERROR = "SPELL_FAILED_AURA_BOUNCED";
 
 local SELF = { "player" };
 local TARGET = { "target" };
@@ -79,8 +113,22 @@ local partner = {};
 local current, reason = nil, "not looked yet";
 -- The key the button holds now
 local bound;
--- "Spell:unit" -> when it was last pressed
+-- "Spell:unit" -> when its cast last went out, or was refused for the unit
 local tried = {};
+-- The press the game has yet to answer: { entry = what was offered, at = when }
+local pressed;
+-- The cast pressed last that got no answer known here, and how often in a row
+local silent = { count = 0 };
+-- "Spell:guid" -> { state, till }: a buff the game refused on someone as
+-- outdone, the state it was offered in, and until when that is believed
+local outdone = {};
+-- Error text or kind of error -> "own", "unit" or "outdone" (see OWN_ERRORS),
+-- and how many of each this client has
+local verdict, verdicts = {}, { own = 0, unit = 0, outdone = 0 };
+-- Spell name -> the strength of the buff as you cast it, as far as seen
+local power = {};
+-- In words, what came of the last press
+local heard = "nothing pressed yet";
 local lastPress, lastSound = 0, -SOUND_GAP;
 local wasCastable = false;
 local dirty, sinceLook = true, 0;
@@ -140,8 +188,20 @@ local function TimeLeft(aura, now)
 	return expires - now, duration;
 end
 
--- A unit's buffs: the time left and the full length of each, by name and by
--- spell id. Nil when they cannot be read.
+-- How strong an aura is, and whether it is your own cast. The strength is the
+-- first of its values: for a stat buff, the points it gives. Nil when the
+-- client does not say.
+local function Strength(aura)
+	local points, source, own = aura.points, aura.sourceUnit, aura.isFromPlayerOrPlayerPet;
+	local strength = not Secret(points) and type(points) == "table" and points[1] or nil;
+	if Secret(strength) or type(strength) ~= "number" then
+		strength = nil;
+	end
+	return strength, (not Secret(source) and source == "player") or (not Secret(own) and own == true);
+end
+
+-- A unit's buffs: the time left, the full length and the strength of each, by
+-- name and by spell id. Nil when they cannot be read.
 local function ReadAuras(unit, now)
 	local api = C_UnitAuras;
 	if not api then
@@ -182,10 +242,11 @@ local function ReadAuras(unit, now)
 		return nil;
 	end
 
-	local found = { left = {}, total = {} };
-	local function Note(key, left, total)
+	local found = { left = {}, total = {}, strength = {}, own = {} };
+	local function Note(key, left, total, strength, own)
 		if not found.left[key] or left > found.left[key] then
 			found.left[key], found.total[key] = left, total;
+			found.strength[key], found.own[key] = strength, own;
 		end
 	end
 	for _, aura in ipairs(list) do
@@ -198,31 +259,66 @@ local function ReadAuras(unit, now)
 			return nil;
 		end
 		local left, total = TimeLeft(aura, now);
-		Note(name, left, total);
+		local strength, own = Strength(aura);
+		Note(name, left, total, strength, own);
 		if not Secret(id) and type(id) == "number" then
-			Note(id, left, total);
+			Note(id, left, total, strength, own);
 		end
 	end
 	return found;
 end
 
 -- "missing", or "expiring" and the seconds left, or nothing when the buff is
--- up. `found` is what ReadAuras gave for the unit.
+-- up. `found` is what ReadAuras gave for the unit. A buff about to run out
+-- that is stronger than your own is not due: the game would refuse yours until
+-- it is gone. Then the third value says so in words.
 local function Due(buff, found)
-	local left, total;
+	local left, total, strength;
 	for _, key in ipairs({ buff.name, partner[buff.name] or false, buff.id }) do
 		local has = found.left[key];
 		if has and (not left or has > left) then
-			left, total = has, found.total[key];
+			left, total, strength = has, found.total[key], found.strength[key];
 		end
+	end
+	-- What your own cast of this spell gives, from wherever it is seen
+	local mine = found.own[buff.name] and found.strength[buff.name];
+	if mine and mine > (power[buff.name] or 0) then
+		power[buff.name] = mine;
 	end
 	if not left then
 		return "missing";
 	end
 	-- Never more than half its length, or a short buff would always be due
 	if left <= math.min(db.warn, total / 2) then
+		mine = power[buff.name];
+		if strength and mine and strength > mine then
+			return nil, nil, ("a stronger one is up: %s against your %s"):format(strength, mine);
+		end
 		return "expiring", left;
 	end
+end
+
+local function Guid(unit)
+	local ok, guid = pcall(UnitGUID, unit);
+	return ok and not Secret(guid) and type(guid) == "string" and guid or nil;
+end
+
+-- Whether the game refused this buff on this unit as outdone, and that still
+-- holds: the buff stands as it did then. Anything else lifts it.
+local function Refused(buff, unit, state, now)
+	if next(outdone) == nil then
+		return false;
+	end
+	local guid = Guid(unit);
+	local key = guid and buff.name .. ":" .. guid;
+	local mark = key and outdone[key];
+	if not mark then
+		return false;
+	elseif state == mark.state and now < mark.till then
+		return true;
+	end
+	outdone[key] = nil;
+	return false;
 end
 
 -- You and your party. In a raid: you and the others of your own raid group.
@@ -348,14 +444,16 @@ end
 local function NewScan()
 	local units = Units();
 	local ok, stranger = pcall(Stranger, units);
-	return { now = GetTime(), auras = {}, units = units, target = ok and stranger and TARGET or NOBODY };
+	return { now = GetTime(), auras = {}, held = {}, units = units, target = ok and stranger and TARGET or NOBODY };
 end
 
 -- Everyone a buff is due on, in unit order: a list of { buff, unit, state,
--- left, far, key }. Also how many units could not be read, and how many could.
--- `units` is whom to look at; left out, it is whom the buff is kept on.
+-- left, far, key }. Also how many units could not be read, how many could, and
+-- on how many the buff is held back because something stronger outdoes it;
+-- why is noted in the scan. `units` is whom to look at; left out, it is whom
+-- the buff is kept on.
 local function Survey(buff, scan, units)
-	local due, unread, read = {}, 0, 0;
+	local due, unread, read, held = {}, 0, 0, 0;
 	for _, unit in ipairs(units or (buff.who == "party" and scan.units or SELF)) do
 		if (unit == "player" or Around(unit)) and Wanted(buff, unit) then
 			local found = scan.auras[unit];
@@ -367,23 +465,30 @@ local function Survey(buff, scan, units)
 				unread = unread + 1;
 			else
 				read = read + 1;
-				local state, left = Due(buff, found);
-				if state then
+				local key = buff.name .. ":" .. unit;
+				local state, left, stronger = Due(buff, found);
+				if not stronger and Refused(buff, unit, state, scan.now) then
+					stronger = "the game refused it: a more powerful spell is on them";
+				end
+				if stronger then
+					held = held + 1;
+					scan.held[key] = stronger;
+				elseif state then
 					due[#due + 1] = {
 						buff = buff, unit = unit, state = state, left = left,
 						far = unit ~= "player" and InRange(buff, unit) ~= true,
-						key = buff.name .. ":" .. unit,
+						key = key,
 					};
 				end
 			end
 		end
 	end
-	return due, unread, read;
+	return due, unread, read, held;
 end
 
 -- The best cast among the buffs: the first that is due and in reach, in the
--- order of the list, except that one pressed a moment ago goes behind the
--- rest. Second, the first that is due but out of range. With `onTarget` the
+-- order of the list, except that one that went out or was refused a moment
+-- ago goes behind the rest. Second, the first that is due but out of range. With `onTarget` the
 -- party buffs are looked at on the target instead of on whom they are kept.
 local function Pick(scan, onTarget)
 	local best, bestTried, far;
@@ -409,8 +514,8 @@ local function Pick(scan, onTarget)
 end
 
 -- The cast to offer. Someone targeted goes first: targeting them says who is
--- meant. Once pressed they queue with the rest, or a cast on them that keeps
--- failing would hold everyone else up. With nothing in reach, one that is due
+-- meant. Once their cast went out or was refused they queue with the rest, or
+-- one that keeps failing would hold everyone else up. With nothing in reach, one that is due
 -- out of range, to be shown only.
 local function Next()
 	local scan = NewScan();
@@ -463,6 +568,131 @@ local function Look()
 		return nil, "the check failed: " .. tostring(action);
 	end
 	return action, why;
+end
+
+-- The press -----------------------------------------------------------------
+-- A press does not say whether the cast went out; what the game says next
+-- does. A cast that went out goes behind the rest until its buff shows. One
+-- that failed for a reason of your own (not ready, no mana, moving) stays
+-- where it is. One that failed because of whom it is for steps aside, and one
+-- the game calls outdone is held back until what outdid it is gone.
+
+local function LearnErrors()
+	local function Learn(kind, names, prefix, sort)
+		for _, name in ipairs(names) do
+			local value = _G[prefix .. name];
+			if type(value) == sort and value ~= "" then
+				if not verdict[value] then
+					verdicts[kind] = verdicts[kind] + 1;
+				end
+				verdict[value] = kind;
+			end
+		end
+	end
+	Learn("own", OWN_ERRORS, "", "string");
+	Learn("own", OWN_KINDS, "LE_GAME_ERR_", "number");
+	Learn("unit", UNIT_ERRORS, "", "string");
+	Learn("unit", UNIT_KINDS, "LE_GAME_ERR_", "number");
+	Learn("outdone", { OUTDONE_ERROR }, "", "string");
+end
+
+local function Pressed(entry)
+	return ("%s on %s"):format(entry.buff.name, UnitLabel(entry.unit));
+end
+
+local function StepAside(entry, now)
+	tried[entry.key] = now;
+	silent.key, silent.count = nil, 0;
+	dirty = true;
+end
+
+-- The press the game answered with nothing that is known here. A few of
+-- those in a row and the cast steps aside: whatever is wrong, pressing does
+-- not mend it, and the rest should not wait for it.
+local function Unanswered(now)
+	local entry = pressed.entry;
+	pressed = nil;
+	if silent.key ~= entry.key then
+		silent.key, silent.count = entry.key, 0;
+	end
+	silent.count = silent.count + 1;
+	if silent.count >= STUBBORN then
+		heard = ("%s: pressed %d times to no end, it steps aside"):format(Pressed(entry), STUBBORN);
+		StepAside(entry, now);
+	end
+end
+
+local function Press(entry, now)
+	if pressed then
+		Unanswered(now);
+	end
+	pressed = { entry = entry, at = now };
+	heard = Pressed(entry) .. ": pressed, no word from the game";
+end
+
+-- The game says a spell of yours is being cast (`began`) or was cast.
+local function CastSeen(spell, began)
+	local entry = pressed and pressed.entry;
+	if not entry or Secret(spell) then
+		return;
+	end
+	local ok, name = pcall(GetSpellName, spell);
+	if not ok or Secret(name) or name ~= entry.buff.name then
+		return;
+	end
+	pressed = nil;
+	if began then
+		heard = Pressed(entry) .. ": being cast";
+		silent.key, silent.count = nil, 0;
+	else
+		heard = Pressed(entry) .. ": cast";
+		StepAside(entry, GetTime());
+	end
+end
+
+-- Stops offering a buff on someone the game refused it on, for as long as
+-- they stand as they did.
+local function HoldBack(entry, now)
+	for key, mark in pairs(outdone) do
+		if now >= mark.till then
+			outdone[key] = nil;
+		end
+	end
+	local guid = Guid(entry.unit);
+	if not guid then
+		StepAside(entry, now);
+		return;
+	end
+	outdone[entry.buff.name .. ":" .. guid] = {
+		state = entry.state,
+		till = now + (entry.state == "expiring" and entry.left or OUTDONE_HOLD),
+	};
+	silent.key, silent.count = nil, 0;
+	dirty = true;
+end
+
+-- The game put an error on the screen: the kind of error, and its text.
+local function ErrorSeen(sort, message)
+	local entry = pressed and pressed.entry;
+	if not entry or Secret(message) or type(message) ~= "string" then
+		return;
+	end
+	local kind = verdict[message] or (not Secret(sort) and type(sort) == "number" and verdict[sort]) or nil;
+	if kind == "own" then
+		pressed = nil;
+		heard = ("%s: \"%s\", it stays"):format(Pressed(entry), message);
+	elseif kind == "unit" then
+		pressed = nil;
+		heard = ("%s: \"%s\", it steps aside"):format(Pressed(entry), message);
+		StepAside(entry, GetTime());
+	elseif kind == "outdone" then
+		pressed = nil;
+		heard = ("%s: \"%s\", it is held back"):format(Pressed(entry), message);
+		HoldBack(entry, GetTime());
+	else
+		-- It may not even be about the cast
+		heard = ("%s: \"%s\", which Rebuff does not know"):format(Pressed(entry), message);
+	end
 end
 
 -- The button ---------------------------------------------------------------
@@ -661,19 +891,19 @@ local function CreateButton()
 	end);
 	frame:SetScript("OnEnter", ShowButtonTooltip);
 	frame:SetScript("OnLeave", GameTooltip_Hide);
-	frame:SetScript("PostClick", function(self, mouseButton, down)
-		if mouseButton == "RightButton" then
-			if not down and ns.ToggleWindow then
-				ns.ToggleWindow();
-			end
-			return;
-		end
+	-- Before the click, not after: the game may say what it thinks of the cast
+	-- while the click is still being handled
+	frame:SetScript("PreClick", function(self, mouseButton)
 		-- A press arrives as two clicks, down and up: count it once
 		local action, now = current, GetTime();
-		if action and not action.far and now - lastPress > PRESS_GAP then
+		if mouseButton ~= "RightButton" and action and not action.far and now - lastPress > PRESS_GAP then
 			lastPress = now;
-			tried[action.key] = now;
-			dirty = true;
+			Press(action, now);
+		end
+	end);
+	frame:SetScript("PostClick", function(self, mouseButton, down)
+		if mouseButton == "RightButton" and not down and ns.ToggleWindow then
+			ns.ToggleWindow();
 		end
 	end);
 	frame:HookScript("OnAttributeChanged", function(_, name, value)
@@ -832,6 +1062,8 @@ local function Load()
 		end
 	end
 
+	LearnErrors();
+
 	if fresh then
 		Print("type /rebuff and drop the buffs you want kept up onto the window.");
 	end
@@ -844,11 +1076,12 @@ local EVENTS = {
 	"UNIT_AURA", "GROUP_ROSTER_UPDATE", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED",
 	"PLAYER_REGEN_ENABLED", "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
 	"PLAYER_MOUNT_DISPLAY_CHANGED", "SPELLS_CHANGED", "UNIT_CONNECTION", "PLAYER_TARGET_CHANGED",
+	"UNIT_SPELLCAST_START", "UNIT_SPELLCAST_SUCCEEDED", "UI_ERROR_MESSAGE", "CHARACTER_POINTS_CHANGED",
 };
 
 local events = CreateFrame("Frame");
 events:RegisterEvent("PLAYER_LOGIN");
-events:SetScript("OnEvent", function(self, event, unit)
+events:SetScript("OnEvent", function(self, event, unit, second, third)
 	if event == "PLAYER_LOGIN" then
 		Load();
 		for _, name in ipairs(EVENTS) do
@@ -872,12 +1105,33 @@ events:SetScript("OnEvent", function(self, event, unit)
 				tried[key] = nil;
 			end
 		end
+		if pressed and pressed.entry.unit == "target" then
+			pressed = nil;
+		end
+		if silent.key and silent.key:find(":target$") then
+			silent.key, silent.count = nil, 0;
+		end
+		dirty = true;
+	elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_SUCCEEDED" then
+		-- unit, cast, spell id
+		if not Secret(unit) and unit == "player" then
+			CastSeen(third, event == "UNIT_SPELLCAST_START");
+		end
+	elseif event == "UI_ERROR_MESSAGE" then
+		-- kind of error, text
+		ErrorSeen(unit, second);
+	elseif event == "CHARACTER_POINTS_CHANGED" then
+		-- A talent may have changed what your buffs give: learn it again
+		power = {};
 		dirty = true;
 	else
 		dirty = true;
 	end
 end);
 events:SetScript("OnUpdate", function(_, elapsed)
+	if pressed and GetTime() - pressed.at > OUTCOME then
+		Unanswered(GetTime());
+	end
 	sinceLook = sinceLook + elapsed;
 	if db and ((dirty and sinceLook >= SETTLE) or sinceLook >= TICK) then
 		Refresh();
@@ -1042,14 +1296,14 @@ function ns.Status(buff)
 	elseif not Known(buff) then
 		return "Not learned";
 	end
-	local ok, due, unread, read = pcall(Survey, buff, NewScan());
+	local ok, due, unread, read, held = pcall(Survey, buff, NewScan());
 	if not ok then
 		return "Cannot be checked";
 	elseif #due == 0 then
 		if read == 0 then
 			return unread > 0 and "Cannot be read" or "No one to keep it on";
 		end
-		return "Up";
+		return held > 0 and "A stronger one is up" or "Up";
 	end
 	local first = due[1];
 	local text = first.state == "missing" and "Missing" or Clock(first.left) .. " left";
@@ -1066,6 +1320,9 @@ end
 local function PrintStatus()
 	Print("status");
 	print(("  now: %s"):format(reason or "nothing"));
+	print(("  last press: %s"):format(heard));
+	print(("  errors known on this client: %d of your own, %d about whom it is for; \"a more powerful spell\" is %s"):format(
+		verdicts.own, verdicts.unit, verdicts.outdone > 0 and "known" or "NOT known"));
 	print(("  hotkey: %s, %s"):format(KeyText(db.key or nil),
 		bound and "held by Rebuff now" or "not held now, it does what it always does"));
 	if button then
@@ -1093,6 +1350,9 @@ local function PrintStatus()
 				end
 				line = #parts > 0 and table.concat(parts, ", ") or "up";
 				line = ("%s; %d read, %d unreadable"):format(line, read, unread);
+				if power[buff.name] then
+					line = ("%s; yours gives %s"):format(line, power[buff.name]);
+				end
 			end
 		end
 		print(("  %s (%s): %s"):format(buff.name, WhoText(buff), line));
@@ -1112,6 +1372,10 @@ local function PrintStatus()
 			end
 		end
 		print(("  target %s: %s"):format(UnitLabel("target"), #parts > 0 and "due " .. table.concat(parts, ", ") or "nothing due"));
+	end
+	for key, why in pairs(scan.held) do
+		local name, unit = key:match("^(.*):([^:]+)$");
+		print(("  held back: %s on %s, %s"):format(name, UnitLabel(unit), why));
 	end
 end
 

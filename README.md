@@ -9,6 +9,8 @@ Shows the next buff that is missing or about to run out, on you or your party, a
 - **Your buffs:** Drop spells from your spellbook onto the options window. Each one is kept up on yourself or on your party. A party buff can be kept to the classes you pick, and can also be offered to a player you target.
 - **One icon:** The next buff to cast shows as a button, with the time it has left and who needs it. Group versions count: Prayer of Fortitude satisfies Power Word: Fortitude.
 - **One hotkey:** Mouse wheel down by default. It casts what the icon shows, and is Rebuff's only while a buff is due and in range. The rest of the time the key does what it always did.
+- **Failed casts:** A cast that fails for a reason of your own, such as no mana or a spell not ready, stays on the icon to be pressed again. One that fails because of whom it is for, such as someone out of sight, steps aside for the next.
+- **Stronger buffs:** When the game refuses a buff because a more powerful one is on that player, Rebuff stops offering it there until that one is gone. Where the game tells how strong a buff is, it is not offered in the first place.
 - **In combat:** Rebuff steps aside. The icon hides and the hotkey is given back, also while dead or mounted.
 
 ## Getting started
