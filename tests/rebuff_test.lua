@@ -157,6 +157,11 @@ function UnitCanAssist(_, unit) return not units[unit].hostile end
 function UnitIsVisible(unit) return not units[unit].unseen end
 function UnitClass(unit) local class = units[unit].class or "ROGUE"; return class, class, 1 end
 CLASS_ICON_TCOORDS = { PALADIN = { 0, 0.25, 0.25, 0.5 } }
+-- The role picked in the group, and the raid's main tank
+function UnitGroupRolesAssigned(unit) return units[unit].role or "NONE" end
+function GetPartyAssignment(kind, unit) assert(kind == "MAINTANK"); return units[unit].mt or false end
+-- The client has the group finder's role icons, but not the old one
+if not LEGACY then C_Texture = { GetAtlasInfo = function(atlas) if atlas:find("^groupfinder%-icon%-role") then return {} end end } end
 function UnitIsPlayer(unit) return not units[unit].npc end
 function UnitIsUnit(a, b) return units[a] ~= nil and units[a] == units[b] end
 function UnitGUID(unit) return units[unit] and (units[unit].guid or "guid-" .. units[unit].name) end
@@ -432,6 +437,33 @@ inner.classes = { MAGE = true }; take("player", "Inner Fire"); tick(); assert(bu
 inner.classes = nil; give("player", "Inner Fire", 600, 600); give("player", "Power Word: Fortitude", 1800, 1800); give("party2", "Prayer of Fortitude", 3600, 3500); tick()
 assert(button._attr.unit == "party1")
 
+-- Roles: a party buff kept to some of them
+units.party1.role, units.party3.role = "DAMAGER", "TANK"
+take("party3", "Power Word: Fortitude"); tick(); assert(button._attr.unit == "party1")
+NS.ToggleRole(fort, "TANK")
+assert(fort.roles.TANK and not fort.roles.HEALER and button._attr.unit == "party3", "from every role, a click picks that role alone")
+assert(NS.RoleAllowed(fort, "TANK") and not NS.RoleAllowed(fort, "DAMAGER"))
+printed = {}; SlashCmdList.REBUFF("status")
+assert(said("(party, only Tank)") and said("roles: you none, Ann Damage, Bob none, Cy Tank, Di none"))
+units.party3.role = "NONE"; tick(); assert(not button._shown and NS.Status(fort) == "No one to keep it on", "no role: left out")
+units.party3.role = SECRET; tick(); assert(not button._shown, "a role that cannot be told is not buffed")
+units.party3.role = "HEALER"; units.party3.mt = true; tick(); assert(button._attr.unit == "party3", "the main tank is a tank, whatever role they picked")
+units.party3.mt = SECRET; tick(); assert(not button._shown)
+units.party3.mt = nil; NS.ToggleRole(fort, "HEALER"); assert(button._attr.unit == "party3" and fort.roles.TANK and fort.roles.HEALER)
+-- Classes and roles both hold
+NS.ToggleClass(fort, "WARRIOR"); assert(not button._shown, "a healer, but no warrior")
+units.party3.class = "WARRIOR"; tick(); assert(button._attr.unit == "party3")
+printed = {}; SlashCmdList.REBUFF("status"); assert(said("(party, only Warrior, only Tank and Healer)"))
+units.party3.class = "MAGE"; NS.ToggleClass(fort, "WARRIOR")
+-- A buff kept on yourself has no roles to go by
+inner.roles = { TANK = true }; take("player", "Inner Fire"); tick(); assert(button._attr.spell == "Inner Fire")
+inner.roles = nil; give("player", "Inner Fire", 600, 600); tick()
+-- Picking every role is everyone again
+NS.ToggleRole(fort, "DAMAGER"); assert(fort.roles == nil and button._attr.unit == "party1")
+units.party3.role = "TANK"; fire("PLAYER_ROLES_ASSIGNED"); tick(0.2); assert(button._attr.unit == "party1")
+give("party3", "Power Word: Fortitude", 1800, 1800); units.party1.role, units.party3.role = nil, nil; tick()
+assert(button._attr.unit == "party1")
+
 -- A player targeted, once that is switched on
 units.target = { name = "Zed", class = "ROGUE" }; range.target = true
 fire("PLAYER_TARGET_CHANGED"); tick(0.2); assert(db.target == false and button._attr.unit == "party1", "off unless asked for")
@@ -451,6 +483,8 @@ range.target = false; tick(); assert(button._attr.unit == "party1", "a target ou
 give("party1", "Power Word: Fortitude", 1800, 1800); tick(); assert(button.action.unit == "target" and button.action.far and next(keys) == nil)
 take("party1", "Power Word: Fortitude"); range.target = true
 NS.ToggleClass(fort, "WARRIOR"); assert(button._attr.unit == "party1", "the classes hold for the target"); NS.ToggleClass(fort, "WARRIOR")
+units.party1.role = "TANK"; NS.ToggleRole(fort, "TANK"); assert(button._attr.unit == "party1", "a stranger has no role to go by")
+NS.ToggleRole(fort, "TANK"); units.party1.role = nil
 units.target.npc = true; tick(); assert(button._attr.unit == "party1", "players only"); units.target.npc = nil
 units.target.dead = true; tick(); assert(button._attr.unit == "party1"); units.target.dead = nil
 tick(); assert(button._attr.unit == "target")
@@ -485,7 +519,7 @@ assert(window.warnings[60]._checked and not window.warnings[0]._checked and wind
 -- Select, and change who it is kept on
 slots[2]._scripts.OnClick(slots[2], "LeftButton"); assert(detail.name._text == "Power Word: Fortitude" and detail.who.party._checked and slots[2]._locked)
 detail.who.self._scripts.OnClick(detail.who.self); assert(fort.who == "self" and detail.who.self._checked and detail.note._text:find("alone"))
-assert(not detail.classRow._shown, "no classes to pick for a buff on yourself")
+assert(not detail.classRow._shown and not detail.roleRow._shown, "no classes or roles to pick for a buff on yourself")
 detail.who.party._scripts.OnClick(detail.who.party); assert(fort.who == "party")
 local classes = detail.classes
 assert(detail.classRow._shown and #classes == 9 and classes[2].class == "PALADIN" and classes[2]._alpha == 1 and classes[1]._alpha == 1)
@@ -494,6 +528,13 @@ classes[2]._scripts.OnEnter(classes[2]); classes[2]._scripts.OnClick(classes[2])
 assert(fort.classes.PALADIN and classes[2]._alpha == 1 and classes[1]._alpha == 0.4 and classes[1].icon._gray == true and classes[2].icon._gray == false)
 classes[2]._scripts.OnEnter(classes[2]); classes[1]._scripts.OnEnter(classes[1])
 classes[2]._scripts.OnClick(classes[2]); assert(fort.classes == nil and classes[1]._alpha == 1)
+local roles = detail.roles
+assert(detail.roleRow._shown and #roles == 3 and roles[1].role == "TANK" and roles[3].role == "DAMAGER" and roles[1]._alpha == 1)
+assert(roles[1].icon._atlas == (not LEGACY and "groupfinder-icon-role-micro-tank" or nil), "the group finder's icon, or a plain square")
+roles[1]._scripts.OnEnter(roles[1]); roles[1]._scripts.OnClick(roles[1])
+assert(fort.roles.TANK and roles[1]._alpha == 1 and roles[2]._alpha == 0.4 and roles[2].icon._gray == true and roles[1].icon._gray == false)
+roles[1]._scripts.OnEnter(roles[1]); roles[2]._scripts.OnEnter(roles[2])
+roles[1]._scripts.OnClick(roles[1]); assert(fort.roles == nil and roles[2]._alpha == 1)
 window.warnings[120]._scripts.OnClick(window.warnings[120]); assert(db.warn == 120 and window.warnings[120]._checked and not window.warnings[60]._checked)
 window.warnings[60]._scripts.OnClick(window.warnings[60])
 window.sound._checked = false; window.sound._scripts.OnClick(window.sound); assert(db.sound == false)

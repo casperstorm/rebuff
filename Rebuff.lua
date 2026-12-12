@@ -91,6 +91,9 @@ local TARGET = { "target" };
 local NOBODY = {};
 -- The classes a party buff can be kept to
 local CLASSES = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID" };
+-- The roles a party buff can be kept to, as the game names them
+local ROLES = { "TANK", "HEALER", "DAMAGER" };
+local ROLE_NAMES = { TANK = "Tank", HEALER = "Healer", DAMAGER = "Damage" };
 
 -- Newer clients moved these into namespaces
 local GetSpellName = C_Spell and C_Spell.GetSpellName or function(spell) return (GetSpellInfo(spell)); end;
@@ -361,14 +364,41 @@ local function Around(unit)
 		and UnitCanAssist("player", unit) and true or false;
 end
 
--- Whether a unit is of a class the buff is kept on. Without a choice of
--- classes everyone is; a class that cannot be told is not.
+-- A unit's role: TANK, HEALER or DAMAGER, or nil when it has none. A raid's
+-- main tank is a tank whatever role they picked: the raid leader said so.
+-- Otherwise the role picked in the group (the group finder's, or Set Role).
+local function Role(unit)
+	if GetPartyAssignment then
+		local ok, tank = pcall(GetPartyAssignment, "MAINTANK", unit);
+		if ok and not Secret(tank) and tank then
+			return "TANK";
+		end
+	end
+	if UnitGroupRolesAssigned then
+		local ok, role = pcall(UnitGroupRolesAssigned, unit);
+		if ok and not Secret(role) and ROLE_NAMES[role] then
+			return role;
+		end
+	end
+end
+
+-- Whether a unit is of a class and a role the buff is kept on. Without a
+-- choice of classes or roles everyone is; one that cannot be told is not.
 local function Wanted(buff, unit)
-	if buff.who ~= "party" or not buff.classes then
+	if buff.who ~= "party" then
 		return true;
 	end
-	local _, class = UnitClass(unit);
-	return not Secret(class) and buff.classes[class] == true;
+	if buff.classes then
+		local _, class = UnitClass(unit);
+		if Secret(class) or buff.classes[class] ~= true then
+			return false;
+		end
+	end
+	if buff.roles then
+		local role = Role(unit);
+		return role ~= nil and buff.roles[role] == true;
+	end
+	return true;
 end
 
 local function SpellRange(spell, unit)
@@ -1077,6 +1107,7 @@ local EVENTS = {
 	"PLAYER_REGEN_ENABLED", "PLAYER_DEAD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
 	"PLAYER_MOUNT_DISPLAY_CHANGED", "SPELLS_CHANGED", "UNIT_CONNECTION", "PLAYER_TARGET_CHANGED",
 	"UNIT_SPELLCAST_START", "UNIT_SPELLCAST_SUCCEEDED", "UI_ERROR_MESSAGE", "CHARACTER_POINTS_CHANGED",
+	"PLAYER_ROLES_ASSIGNED", "ROLE_CHANGED_INFORM",
 };
 
 local events = CreateFrame("Frame");
@@ -1211,23 +1242,35 @@ function ns.ClassAllowed(buff, class)
 	return not buff.classes or buff.classes[class] == true;
 end
 
--- A click on a class in the options. With the buff on everyone it picks that
--- class alone; after that it adds the class or leaves it out. Leaving out the
--- last one puts the buff back on everyone.
-function ns.ToggleClass(buff, class)
+function ns.RoleAllowed(buff, role)
+	return not buff.roles or buff.roles[role] == true;
+end
+
+-- A click on a class or a role in the options. With the buff on everyone it
+-- picks that one alone; after that it adds it or leaves it out. Leaving out
+-- the last one, or picking them all, puts the buff back on everyone.
+local function Toggle(buff, field, all, value)
 	local chosen, count = {}, 0;
-	for _, token in ipairs(CLASSES) do
-		local on = token == class;
-		if buff.classes then
-			on = (buff.classes[token] == true) ~= on;
+	for _, token in ipairs(all) do
+		local on = token == value;
+		if buff[field] then
+			on = (buff[field][token] == true) ~= on;
 		end
 		if on then
 			chosen[token] = true;
 			count = count + 1;
 		end
 	end
-	buff.classes = count > 0 and count < #CLASSES and chosen or nil;
+	buff[field] = count > 0 and count < #all and chosen or nil;
 	Refresh();
+end
+
+function ns.ToggleClass(buff, class)
+	Toggle(buff, "classes", CLASSES, class);
+end
+
+function ns.ToggleRole(buff, role)
+	Toggle(buff, "roles", ROLES, role);
 end
 
 local function ClassName(class)
@@ -1235,20 +1278,25 @@ local function ClassName(class)
 		or class:sub(1, 1) .. strlower(class:sub(2));
 end
 
--- "party", or "party, only Paladin and Priest"
+-- "party", or "party, only Paladin and Priest", or "party, only Druid, only Tank"
 local function WhoText(buff)
 	if buff.who ~= "party" then
 		return "self";
-	elseif not buff.classes then
-		return "party";
 	end
-	local names = {};
-	for _, token in ipairs(CLASSES) do
-		if buff.classes[token] then
-			names[#names + 1] = ClassName(token);
+	local text = "party";
+	for _, limit in ipairs({ { buff.classes, CLASSES, ClassName }, { buff.roles, ROLES, function(role) return ROLE_NAMES[role]; end } }) do
+		local chosen, all, Name = limit[1], limit[2], limit[3];
+		if chosen then
+			local names = {};
+			for _, token in ipairs(all) do
+				if chosen[token] then
+					names[#names + 1] = Name(token);
+				end
+			end
+			text = text .. ", only " .. table.concat(names, " and ");
 		end
 	end
-	return "party, only " .. table.concat(names, " and ");
+	return text;
 end
 
 function ns.SetWarn(seconds)
@@ -1373,6 +1421,18 @@ local function PrintStatus()
 		end
 		print(("  target %s: %s"):format(UnitLabel("target"), #parts > 0 and "due " .. table.concat(parts, ", ") or "nothing due"));
 	end
+	local roles = false;
+	for _, buff in ipairs(db.buffs) do
+		roles = roles or (buff.who == "party" and buff.roles ~= nil);
+	end
+	if roles then
+		local parts = {};
+		for _, unit in ipairs(scan.units) do
+			local role = Role(unit);
+			parts[#parts + 1] = ("%s %s"):format(UnitLabel(unit), role and ROLE_NAMES[role] or "none");
+		end
+		print("  roles: " .. table.concat(parts, ", "));
+	end
 	for key, why in pairs(scan.held) do
 		local name, unit = key:match("^(.*):([^:]+)$");
 		print(("  held back: %s on %s, %s"):format(name, UnitLabel(unit), why));
@@ -1420,6 +1480,8 @@ end
 -- For the options window
 ns.MAX_BUFFS = MAX_BUFFS;
 ns.CLASSES = CLASSES;
+ns.ROLES = ROLES;
+ns.ROLE_NAMES = ROLE_NAMES;
 ns.ClassName = ClassName;
 ns.PORTRAIT = PORTRAIT;
 ns.QUESTION_MARK = QUESTION_MARK;

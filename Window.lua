@@ -9,16 +9,23 @@
 
 local _, ns = ...;
 
-local WIDTH, HEIGHT = 338, 536;
+local WIDTH, HEIGHT = 338, 566;
 local MARGIN = 29;
 local INNER = WIDTH - 2 * MARGIN;
 local SLOT, SLOT_GAP, COLUMNS = 40, 8, 6;
 local CLASS, CLASS_GAP = 24, 6;
 local CLASS_ICONS = "Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes";
+-- The group finder's role icons
+local ROLE_ATLASES = {
+	TANK = "groupfinder-icon-role-micro-tank",
+	HEALER = "groupfinder-icon-role-micro-heal",
+	DAMAGER = "groupfinder-icon-role-micro-dps",
+};
+local ROLE_COLOURS = { TANK = { 0.2, 0.4, 0.9 }, HEALER = { 0.2, 0.8, 0.3 }, DAMAGER = { 0.8, 0.2, 0.2 } };
 
 local WHO = {
 	{ key = "self", label = "Myself", note = "Watched on you alone." },
-	{ key = "party", label = "My party", note = "Watched on you and your party; in a raid, on your own group. Pick classes to keep it to those." },
+	{ key = "party", label = "My party", note = "Watched on you and your party; in a raid, on your own group. Pick classes or roles to keep it to those." },
 };
 
 local WARNINGS = {
@@ -224,6 +231,56 @@ local function CreateClass(parent, index, class)
 	return button;
 end
 
+-- The role's icon from the group finder; a square in its colour with its
+-- first letter where the client lacks it.
+local function SetRoleIcon(button, role)
+	local atlas = ROLE_ATLASES[role];
+	if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) then
+		button.icon:SetAtlas(atlas);
+	else
+		button.icon:SetColorTexture(unpack(ROLE_COLOURS[role]));
+		local letter = button:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+		letter:SetPoint("CENTER");
+		letter:SetText(ns.ROLE_NAMES[role]:sub(1, 1));
+	end
+end
+
+-- One role of a party buff: lit when the buff is kept on that role.
+local function CreateRole(parent, index, role)
+	local button = CreateFrame("Button", nil, parent);
+	button.role = role;
+	button:SetSize(CLASS, CLASS);
+	button:SetPoint("LEFT", parent, "LEFT", (index - 1) * (CLASS + CLASS_GAP), 0);
+	button.icon = button:CreateTexture(nil, "ARTWORK");
+	button.icon:SetAllPoints();
+	SetRoleIcon(button, role);
+	local highlight = button:CreateTexture(nil, "HIGHLIGHT");
+	highlight:SetAllPoints();
+	highlight:SetColorTexture(1, 1, 1, 0.2);
+	highlight:SetBlendMode("ADD");
+
+	button:SetScript("OnClick", function(self)
+		Sound("IG_MAINMENU_OPTION_CHECKBOX_ON");
+		ns.ToggleRole(selected, self.role);
+		Update();
+	end);
+	button:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+		GameTooltip:AddLine(ns.ROLE_NAMES[self.role]);
+		if not selected.roles then
+			GameTooltip:AddLine("Kept on every role. Click to keep it on this role only.", 1, 1, 1, true);
+		elseif selected.roles[self.role] then
+			GameTooltip:AddLine("Kept on this role. Click to leave it out.", 1, 1, 1, true);
+		else
+			GameTooltip:AddLine("Left out. Click to keep it on this role too.", 1, 1, 1, true);
+		end
+		GameTooltip:AddLine("The role picked in the group. A raid's main tank counts as a tank. Someone with no role is left out.", 0.5, 0.5, 0.5, true);
+		GameTooltip:Show();
+	end);
+	button:SetScript("OnLeave", GameTooltip_Hide);
+	return button;
+end
+
 -- A checkbox with its label beside it. The label is part of the click target.
 local function CreateCheck(parent, label, onClick)
 	local check = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate");
@@ -367,7 +424,7 @@ local function Build()
 	-- The selected buff's settings
 	local detail = CreateFrame("Frame", nil, body);
 	detail:SetPoint("TOPLEFT", 0, -178);
-	detail:SetSize(WIDTH, 118);
+	detail:SetSize(WIDTH, 148);
 	frame.detail = detail;
 
 	detail.name = detail:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge");
@@ -400,46 +457,55 @@ local function Build()
 		detail.classes[index] = CreateClass(detail.classRow, index, class);
 	end
 
-	CreateDivider(body, -300);
+	-- Which roles of the party; likewise
+	detail.roleRow = CreateFrame("Frame", nil, detail);
+	detail.roleRow:SetPoint("TOPLEFT", MARGIN, -120);
+	detail.roleRow:SetSize(INNER, CLASS);
+	detail.roles = {};
+	for index, role in ipairs(ns.ROLES) do
+		detail.roles[index] = CreateRole(detail.roleRow, index, role);
+	end
+
+	CreateDivider(body, -330);
 
 	-- What holds for every buff
-	CreateLabel(body, "Show a buff when it has less than", -310);
+	CreateLabel(body, "Show a buff when it has less than", -340);
 	frame.warnings = {};
 	for index, warning in ipairs(WARNINGS) do
 		local radio = CreateCheck(body, warning.label, function()
 			ns.SetWarn(warning.seconds);
 		end);
 		if index <= 4 then
-			radio:SetPoint("TOPLEFT", MARGIN - 4 + (index - 1) * 70, -322);
+			radio:SetPoint("TOPLEFT", MARGIN - 4 + (index - 1) * 70, -352);
 		else
-			radio:SetPoint("TOPLEFT", MARGIN - 4, -344);
+			radio:SetPoint("TOPLEFT", MARGIN - 4, -374);
 		end
 		frame.warnings[warning.seconds] = radio;
 	end
 
-	CreateLabel(body, "Hotkey", -376);
+	CreateLabel(body, "Hotkey", -406);
 	frame.key = CreateKeyButton(body);
-	frame.key:SetPoint("TOPLEFT", MARGIN - 2, -389);
+	frame.key:SetPoint("TOPLEFT", MARGIN - 2, -419);
 
 	frame.sound = CreateCheck(body, "Play a sound when a buff comes due", function(self)
 		ns.SetSound(self:GetChecked() and true or false);
 	end);
-	frame.sound:SetPoint("TOPLEFT", MARGIN - 4, -418);
+	frame.sound:SetPoint("TOPLEFT", MARGIN - 4, -448);
 
 	frame.target = CreateCheck(body, "Also buff a player I target", function(self)
 		ns.SetTarget(self:GetChecked() and true or false);
 	end);
-	frame.target:SetPoint("TOPLEFT", MARGIN - 4, -440);
+	frame.target:SetPoint("TOPLEFT", MARGIN - 4, -470);
 	frame.target:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
 		GameTooltip:AddLine("Also buff a player I target");
-		GameTooltip:AddLine("A friendly player you target, outside your party, is offered your party buffs too, and before anyone else. The classes picked for a buff hold for them as well.", 1, 1, 1, true);
+		GameTooltip:AddLine("A friendly player you target, outside your party, is offered your party buffs too, and before anyone else. The classes picked for a buff hold for them as well. So do its roles, and the game tells no role for someone outside your group: a buff kept to roles is not offered to them.", 1, 1, 1, true);
 		GameTooltip:Show();
 	end);
 	frame.target:SetScript("OnLeave", GameTooltip_Hide);
 
 	local move = body:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall");
-	move:SetPoint("TOPLEFT", MARGIN, -472);
+	move:SetPoint("TOPLEFT", MARGIN, -502);
 	move:SetWidth(INNER);
 	move:SetJustifyH("LEFT");
 	move:SetText("While this window is open the button shows, to be dragged into place.");
@@ -509,6 +575,12 @@ local function Fill()
 			local lit = ns.ClassAllowed(selected, class.class);
 			class.icon:SetDesaturated(not lit);
 			class:SetAlpha(lit and 1 or 0.4);
+		end
+		detail.roleRow:SetShown(selected.who == "party");
+		for _, role in ipairs(detail.roles) do
+			local lit = ns.RoleAllowed(selected, role.role);
+			role.icon:SetDesaturated(not lit);
+			role:SetAlpha(lit and 1 or 0.4);
 		end
 	end
 
