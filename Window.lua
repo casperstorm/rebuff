@@ -143,6 +143,7 @@ local function ShowSlotTooltip(self)
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
 	GameTooltip:AddLine(buff.name);
 	GameTooltip:AddLine(ns.Status(buff), 1, 1, 1);
+	GameTooltip:AddLine("Kept on: " .. ns.WhoText(buff), 1, 1, 1, true);
 	GameTooltip:AddLine("Shift-right-click to stop watching it.", 0.5, 0.5, 0.5);
 	GameTooltip:Show();
 end
@@ -177,6 +178,28 @@ local function CreateSlot(parent, index)
 	return slot;
 end
 
+-- A class or role to pick has a frame round it once the buff is kept to
+-- some: green on those it is kept on, red on those left out. With none picked
+-- it is kept on all, and there is no frame.
+local BORDER = 2;
+local KEPT, LEFT_OUT = { 0.15, 0.8, 0.15 }, { 0.85, 0.1, 0.1 };
+
+local function Backdrop(button)
+	button.backdrop = button:CreateTexture(nil, "BACKGROUND");
+	button.backdrop:SetAllPoints();
+end
+
+-- How a class or role shows: `limited` when the buff is kept to some, `lit`
+-- when to this one.
+local function ShowPick(button, limited, lit)
+	button.backdrop:SetShown(limited);
+	if limited then
+		button.backdrop:SetColorTexture(unpack(lit and KEPT or LEFT_OUT));
+	end
+	button.icon:SetDesaturated(not lit);
+	button.icon:SetAlpha(lit and 1 or 0.5);
+end
+
 -- The class's icon, from whichever of the client's sets of them is there; a
 -- square in the class colour where neither is.
 local function SetClassIcon(texture, class)
@@ -201,8 +224,10 @@ local function CreateClass(parent, index, class)
 	button.class = class;
 	button:SetSize(CLASS, CLASS);
 	button:SetPoint("LEFT", parent, "LEFT", (index - 1) * (CLASS + CLASS_GAP), 0);
+	Backdrop(button);
 	button.icon = button:CreateTexture(nil, "ARTWORK");
-	button.icon:SetAllPoints();
+	button.icon:SetPoint("TOPLEFT", BORDER, -BORDER);
+	button.icon:SetPoint("BOTTOMRIGHT", -BORDER, BORDER);
 	SetClassIcon(button.icon, class);
 	local highlight = button:CreateTexture(nil, "HIGHLIGHT");
 	highlight:SetAllPoints();
@@ -251,8 +276,10 @@ local function CreateRole(parent, index, role)
 	button.role = role;
 	button:SetSize(CLASS, CLASS);
 	button:SetPoint("LEFT", parent, "LEFT", (index - 1) * (CLASS + CLASS_GAP), 0);
+	Backdrop(button);
 	button.icon = button:CreateTexture(nil, "ARTWORK");
-	button.icon:SetAllPoints();
+	button.icon:SetPoint("TOPLEFT", BORDER, -BORDER);
+	button.icon:SetPoint("BOTTOMRIGHT", -BORDER, BORDER);
 	SetRoleIcon(button, role);
 	local highlight = button:CreateTexture(nil, "HIGHLIGHT");
 	highlight:SetAllPoints();
@@ -274,7 +301,7 @@ local function CreateRole(parent, index, role)
 		else
 			GameTooltip:AddLine("Left out. Click to keep it on this role too.", 1, 1, 1, true);
 		end
-		GameTooltip:AddLine("The role picked in the group. A raid's main tank counts as a tank. Someone with no role is left out.", 0.5, 0.5, 0.5, true);
+		GameTooltip:AddLine("The role picked in the group. A raid's main tank counts as a tank. Someone with no role is left out, except you when on your own.", 0.5, 0.5, 0.5, true);
 		GameTooltip:Show();
 	end);
 	button:SetScript("OnLeave", GameTooltip_Hide);
@@ -396,7 +423,7 @@ local function Build()
 	hint:SetPoint("TOPLEFT", hintLeft, -30);
 	hint:SetWidth(WIDTH - hintLeft - MARGIN);
 	hint:SetJustifyH("LEFT");
-	hint:SetText("Drop the buffs to keep up here, from your spellbook. When several are due, the first in the grid goes first.");
+	hint:SetText("Drop the buffs to keep up here, from your spellbook. The first in the grid goes first. Drop a party buff twice to keep it on you as well.");
 
 	local grid = CreateFrame("Button", nil, body);
 	grid:SetPoint("TOPLEFT", MARGIN, -72);
@@ -572,15 +599,11 @@ local function Fill()
 		end
 		detail.classRow:SetShown(selected.who == "party");
 		for _, class in ipairs(detail.classes) do
-			local lit = ns.ClassAllowed(selected, class.class);
-			class.icon:SetDesaturated(not lit);
-			class:SetAlpha(lit and 1 or 0.4);
+			ShowPick(class, selected.classes ~= nil, ns.ClassAllowed(selected, class.class));
 		end
 		detail.roleRow:SetShown(selected.who == "party");
 		for _, role in ipairs(detail.roles) do
-			local lit = ns.RoleAllowed(selected, role.role);
-			role.icon:SetDesaturated(not lit);
-			role:SetAlpha(lit and 1 or 0.4);
+			ShowPick(role, selected.roles ~= nil, ns.RoleAllowed(selected, role.role));
 		end
 	end
 

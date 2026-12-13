@@ -6,7 +6,7 @@ Shows the next buff that is missing or about to run out, on you or your party, a
 
 ## Features
 
-- **Your buffs:** Drop spells from your spellbook onto the options window. Each one is kept up on yourself or on your party. A party buff can be kept to the classes and roles you pick, such as Thorns on tanks only, and can also be offered to a player you target. The role is the one picked in the group; a raid's main tank counts as a tank.
+- **Your buffs:** Drop spells from your spellbook onto the options window. Each one is kept up on yourself or on your party. A party buff can be kept to the classes and roles you pick, such as Thorns on tanks only, and can also be offered to a player you target. The role is the one picked in the group; a raid's main tank counts as a tank. On your own you have no role, so a buff kept to roles is kept on you. Drop a party buff twice to keep it both on you and on, say, the tank.
 - **One icon:** The next buff to cast shows as a button, with the time it has left and who needs it. Group versions count: Prayer of Fortitude satisfies Power Word: Fortitude.
 - **One hotkey:** Mouse wheel down by default. It casts what the icon shows, and is Rebuff's only while a buff is due and in range. The rest of the time the key does what it always did.
 - **Failed casts:** A cast that fails for a reason of your own, such as no mana or a spell not ready, stays on the icon to be pressed again. One that fails because of whom it is for, such as someone out of sight, steps aside for the next.

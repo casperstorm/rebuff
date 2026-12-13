@@ -56,6 +56,7 @@ local function widget(kind, name, template)
     SetDrawLayer = function(s, l, sub) s._layer, s._sub = l, sub end,
     GetBlendMode = function(s) return s._blend or "BLEND" end,
     SetAlpha = function(s, a) s._alpha = a end,
+    SetColorTexture = function(s, r, g, b) s._color = { r, g, b } end,
     SetDesaturated = function(s, v) assert(type(v) == "boolean", "SetDesaturated needs a boolean"); s._gray = v end,
     GetFrameLevel = function() return 1 end,
     GetStringWidth = function() return 40 end,
@@ -458,6 +459,15 @@ units.party3.class = "MAGE"; NS.ToggleClass(fort, "WARRIOR")
 -- A buff kept on yourself has no roles to go by
 inner.roles = { TANK = true }; take("player", "Inner Fire"); tick(); assert(button._attr.spell == "Inner Fire")
 inner.roles = nil; give("player", "Inner Fire", 600, 600); tick()
+-- On your own the game gives you no role: the roles hold you in
+local party = { units.party1, units.party2, units.party3, units.party4 }
+units.party1, units.party2, units.party3, units.party4 = nil, nil, nil, nil
+take("player", "Power Word: Fortitude"); fire("GROUP_ROSTER_UPDATE"); tick(0.2)
+assert(button._attr.unit == "player", "on your own a buff kept to roles is kept on you")
+units.party1, units.party2, units.party3, units.party4 = unpack(party); fire("GROUP_ROSTER_UPDATE"); tick(0.2)
+assert(button._attr.unit == "party3", "in a party you go by your role like everyone")
+raid = true; units.raid1 = units.player; units.player.group = 1; tick(); assert(button._attr.unit == nil, "in a raid, alone in your group, too")
+raid = false; units.raid1 = nil; give("player", "Power Word: Fortitude", 1800, 1800); tick()
 -- Picking every role is everyone again
 NS.ToggleRole(fort, "DAMAGER"); assert(fort.roles == nil and button._attr.unit == "party1")
 units.party3.role = "TANK"; fire("PLAYER_ROLES_ASSIGNED"); tick(0.2); assert(button._attr.unit == "party1")
@@ -522,19 +532,23 @@ detail.who.self._scripts.OnClick(detail.who.self); assert(fort.who == "self" and
 assert(not detail.classRow._shown and not detail.roleRow._shown, "no classes or roles to pick for a buff on yourself")
 detail.who.party._scripts.OnClick(detail.who.party); assert(fort.who == "party")
 local classes = detail.classes
-assert(detail.classRow._shown and #classes == 9 and classes[2].class == "PALADIN" and classes[2]._alpha == 1 and classes[1]._alpha == 1)
+-- Kept on all: no frame. Kept to some: green round those, red round the rest
+local function green(pick) return pick.backdrop._shown and pick.backdrop._color[2] > 0.5 and pick.icon._alpha == 1 and pick.icon._gray == false end
+local function red(pick) return pick.backdrop._shown and pick.backdrop._color[1] > 0.5 and pick.backdrop._color[2] < 0.5 and pick.icon._alpha < 1 and pick.icon._gray == true end
+local function plain(pick) return not pick.backdrop._shown and pick.icon._alpha == 1 and pick.icon._gray == false end
+assert(detail.classRow._shown and #classes == 9 and classes[2].class == "PALADIN" and plain(classes[2]) and plain(classes[1]))
 assert(classes[2].icon._tex and classes[1].icon._tex == nil, "icon from the client's set, or a plain square")
 classes[2]._scripts.OnEnter(classes[2]); classes[2]._scripts.OnClick(classes[2])
-assert(fort.classes.PALADIN and classes[2]._alpha == 1 and classes[1]._alpha == 0.4 and classes[1].icon._gray == true and classes[2].icon._gray == false)
+assert(fort.classes.PALADIN and green(classes[2]) and red(classes[1]))
 classes[2]._scripts.OnEnter(classes[2]); classes[1]._scripts.OnEnter(classes[1])
-classes[2]._scripts.OnClick(classes[2]); assert(fort.classes == nil and classes[1]._alpha == 1)
+classes[2]._scripts.OnClick(classes[2]); assert(fort.classes == nil and plain(classes[1]) and plain(classes[2]))
 local roles = detail.roles
-assert(detail.roleRow._shown and #roles == 3 and roles[1].role == "TANK" and roles[3].role == "DAMAGER" and roles[1]._alpha == 1)
+assert(detail.roleRow._shown and #roles == 3 and roles[1].role == "TANK" and roles[3].role == "DAMAGER" and plain(roles[1]))
 assert(roles[1].icon._atlas == (not LEGACY and "groupfinder-icon-role-micro-tank" or nil), "the group finder's icon, or a plain square")
 roles[1]._scripts.OnEnter(roles[1]); roles[1]._scripts.OnClick(roles[1])
-assert(fort.roles.TANK and roles[1]._alpha == 1 and roles[2]._alpha == 0.4 and roles[2].icon._gray == true and roles[1].icon._gray == false)
+assert(fort.roles.TANK and green(roles[1]) and red(roles[2]) and red(roles[3]))
 roles[1]._scripts.OnEnter(roles[1]); roles[2]._scripts.OnEnter(roles[2])
-roles[1]._scripts.OnClick(roles[1]); assert(fort.roles == nil and roles[2]._alpha == 1)
+roles[1]._scripts.OnClick(roles[1]); assert(fort.roles == nil and plain(roles[2]))
 window.warnings[120]._scripts.OnClick(window.warnings[120]); assert(db.warn == 120 and window.warnings[120]._checked and not window.warnings[60]._checked)
 window.warnings[60]._scripts.OnClick(window.warnings[60])
 window.sound._checked = false; window.sound._scripts.OnClick(window.sound); assert(db.sound == false)
@@ -558,6 +572,16 @@ assert(shadow.name == "Shadowform" and db.buffs[2] == inner and db.buffs[3] == f
 assert(not button.placeholder and button._attr.spell == "Shadowform" and keys.MOUSEWHEELDOWN, "with something due the real button is back")
 cursor = { "item", 5 }; printed = {}; slots[5]._scripts.OnClick(slots[5], "LeftButton"); assert(#db.buffs == 3 and said("only spells") and cursor)
 cursor = nil
+-- A party buff dropped again is a second one, on whom the first is not; a spell on yourself is not
+cursor = { "spell", 3, "spell", 1243 }; slots[5]._scripts.OnClick(slots[5], "LeftButton")
+local fort2 = db.buffs[4]
+assert(#db.buffs == 4 and fort2 ~= fort and fort2.name == fort.name and fort2.who == "self" and fort.who == "party")
+assert(detail.name._text == "Power Word: Fortitude" and detail.who.self._checked and slots[4]._locked and not slots[3]._locked)
+GameTooltip._lines = {}; slots[4]._scripts.OnEnter(slots[4])
+fort2.who = "party"; fort.who = "self"; assert(drop(1243).who == "party" and #db.buffs == 5, "the first on you: the next on the party")
+table.remove(db.buffs, 5); fort.who = "party"; fort2.who = "self"
+cursor = { "spell", 9, "spell", 15473 }; slots[5]._scripts.OnClick(slots[5], "LeftButton"); assert(#db.buffs == 4, "Shadowform is on you alone: once")
+NS.Remove(fort2); assert(#db.buffs == 3 and db.buffs[3] == fort, "the second goes, not the first")
 -- Remove
 mods.shift = true; slots[2]._scripts.OnClick(slots[2], "RightButton"); mods.shift = false
 assert(#db.buffs == 2 and db.buffs[2] == fort and slots[3].buff == nil)

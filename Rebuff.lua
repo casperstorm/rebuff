@@ -382,8 +382,23 @@ local function Role(unit)
 	end
 end
 
+-- Whether you are on your own: no party and no raid.
+local function Alone()
+	if IsInRaid and IsInRaid() then
+		return false;
+	end
+	for index = 1, 4 do
+		if UnitExists("party" .. index) then
+			return false;
+		end
+	end
+	return true;
+end
+
 -- Whether a unit is of a class and a role the buff is kept on. Without a
 -- choice of classes or roles everyone is; one that cannot be told is not.
+-- On your own the game gives you no role, and you fill them all: the roles
+-- then hold you in.
 local function Wanted(buff, unit)
 	if buff.who ~= "party" then
 		return true;
@@ -395,6 +410,9 @@ local function Wanted(buff, unit)
 		end
 	end
 	if buff.roles then
+		if unit == "player" and Alone() then
+			return true;
+		end
 		local role = Role(unit);
 		return role ~= nil and buff.roles[role] == true;
 	end
@@ -1181,6 +1199,14 @@ local function FindBuff(name)
 	end
 end
 
+local function IndexOf(wanted)
+	for index, buff in ipairs(db.buffs) do
+		if buff == wanted then
+			return index;
+		end
+	end
+end
+
 -- Whether a spell is cast on others. A guess to start from; the options
 -- window has the choice.
 local function GuessWho(id, name)
@@ -1194,7 +1220,9 @@ local function GuessWho(id, name)
 end
 
 -- Starts watching the spell on the cursor, before the buff at `position` or
--- at the end. Returns the buff: the new one, or the one it already was.
+-- at the end. Returns the buff: the new one, or the one it already was. A
+-- spell cast on others can be watched twice, such as Thorns on you and on the
+-- party's tank: the second goes on whom the first does not.
 function ns.AddFromCursor(position)
 	local kind, _, _, spellID = GetCursorInfo();
 	if kind ~= "spell" or not spellID then
@@ -1207,13 +1235,18 @@ function ns.AddFromCursor(position)
 	if not name then
 		return;
 	end
+	local who = GuessWho(spellID, name);
 	local buff = FindBuff(name);
+	if buff and who == "party" then
+		who = buff.who == "party" and "self" or "party";
+		buff = nil;
+	end
 	if not buff then
 		if #db.buffs >= MAX_BUFFS then
 			Print(("that is the most buffs Rebuff watches (%d)."):format(MAX_BUFFS));
 			return;
 		end
-		buff = { id = spellID, name = name, who = GuessWho(spellID, name) };
+		buff = { id = spellID, name = name, who = who };
 		table.insert(db.buffs, math.min(position or #db.buffs + 1, #db.buffs + 1), buff);
 	end
 	ClearCursor();
@@ -1222,7 +1255,7 @@ function ns.AddFromCursor(position)
 end
 
 function ns.Remove(buff)
-	local _, index = FindBuff(buff.name);
+	local index = IndexOf(buff);
 	if index then
 		table.remove(db.buffs, index);
 		Refresh();
@@ -1483,6 +1516,7 @@ ns.CLASSES = CLASSES;
 ns.ROLES = ROLES;
 ns.ROLE_NAMES = ROLE_NAMES;
 ns.ClassName = ClassName;
+ns.WhoText = WhoText;
 ns.PORTRAIT = PORTRAIT;
 ns.QUESTION_MARK = QUESTION_MARK;
 ns.Print = Print;
